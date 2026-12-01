@@ -113,16 +113,18 @@ This project is currently under development as part of a master's thesis. The ex
 
 Follow these instructions
 1. Enable GPU in Google Colab
-  1. Open Google Colab.
-  2. Create a new notebook.
-  3. Select Runtime → Change runtime type.
-  4. Under Hardware accelerator, select GPU.
+     * Open Google Colab.
+     * Create a new notebook.
+     * Select Runtime → Change runtime type.
+     * Under Hardware accelerator, select GPU.
 2. Create this folder structure in Google Drive and upload those two JSONL files that were created earlier:
+```text
 MyDrive/
     Von/
         data/
             textual_training_data.jsonl
             textual_validation_data.jsonl
         checkpoints/
+```
 3. Mount Google Drive on Colab by opening the file browser on the left hand side and clicking the 'Mount Drive' button.
 4. Run the finetune_von.ipynb on Google Colab. Run it cell by cell to check that everything is as it should be.
