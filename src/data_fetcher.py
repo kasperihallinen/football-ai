@@ -1,5 +1,5 @@
 # This file contains functions to fetch and calculate
-# - rest days, venues, travel distances and lineups from FBref,
+# - schedules, venues, and lineups from FBref,
 # - player attributes and ratings from SoFIFA,
 # - match stats from Github, and
 # - managers from Wikipedia
@@ -10,14 +10,7 @@ from pathlib import Path
 import pandas as pd
 import io
 import requests
-from geopy.distance import geodesic
-from premier_league import (
-    TEAMS,
-    SEASONS,
-    unify_team_names,
-    unify_venue_names,
-    get_venues_df,
-)
+from premier_league import TEAMS, SEASONS, unify_team_names
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CUSTOM_CONFIG_DIR = PROJECT_ROOT / "soccerdata_config"
@@ -37,12 +30,12 @@ def fetch_schedules_and_venues():
     seasons from FBref using the soccerdata package.
     The data is aggregated from all competitions a Premier League team could
     play in, including domestic leagues, cups, and international competitions.
-    The resulting CSV contains the date of the match, home team, away team,
-    rest days for both teams, venue and travel distance of the away team.
+    The resulting CSV contains the following columns: league, date, home_team,
+    away_team, and venue.
     """
 
     custom_data_dir = PROJECT_ROOT / "data" / "fbref" / "raw_data"
-    output_file = "./data/fbref/rest_days_and_venues.csv"
+    output_file = "./data/fbref/all_competitions_schedules.csv"
 
     # Include all competitions a Premier League team could play in
     all_competitions = [
@@ -95,123 +88,10 @@ def fetch_schedules_and_venues():
         | df_all["away_team"].isin(premier_league_teams)
     ]
 
-    matches_df = pd.DataFrame(
-        columns=[
-            "date",
-            "league",
-            "home_team",
-            "away_team",
-            "rest_days",
-            "venue",
-        ]
-    )
-    # Go through each team in the Premier League and calculate the rest days
-    # between matches
-    for team in premier_league_teams:
-        team_all_fixtures = df_all[
-            (df_all["home_team"] == team) | (df_all["away_team"] == team)
-        ]
-        team_all_fixtures = team_all_fixtures.sort_values(
-            by="date"
-        ).reset_index(drop=True)
-
-        # Calculate rest days between matches
-        team_all_fixtures["rest_days"] = (
-            team_all_fixtures["date"].diff().dt.days - 1
-        )
-        # If the team is home team, we set the rest days to a column called
-        # "home_rest_days", otherwise we set it to a column called
-        # "away_rest_days"
-        team_all_fixtures["home_rest_days"] = team_all_fixtures.apply(
-            lambda row: row["rest_days"] if row["home_team"] == team else None,
-            axis=1,
-        )
-        team_all_fixtures["away_rest_days"] = team_all_fixtures.apply(
-            lambda row: row["rest_days"] if row["away_team"] == team else None,
-            axis=1,
-        )
-
-        # Keep only Premier League matches from 2017-08-01 onwards
-        premier_league_fixtures = team_all_fixtures[
-            team_all_fixtures["league"] == "ENG-Premier League"
-        ]
-        premier_league_fixtures = premier_league_fixtures[
-            premier_league_fixtures["date"] >= "2017-08-01"
-        ]
-
-        # Add the rest days data to the main DataFrame
-        matches_df = pd.concat(
-            [matches_df, premier_league_fixtures], ignore_index=True
-        )
-
-    # Now each match has two rows, one for the home team and one for the away
-    # team. We need to combine them into one row per match.
-    matches_df = (
-        matches_df.groupby(["date", "home_team", "away_team", "venue"])
-        .agg({"home_rest_days": "first", "away_rest_days": "first"})
-        .reset_index()
-    )
-
-    # Unify venue names
-    unify_venue_names(matches_df, "venue")
-
-    venues_df = get_venues_df()
-
-    # Merge match data with venue coordinates
-    matches_with_coords = matches_df.merge(
-        venues_df.rename(columns={"team": "home_team"}),
-        on=["home_team", "venue"],
-        how="left",
-    ).merge(
-        venues_df,
-        left_on="away_team",
-        right_on="team",
-        how="left",
-        suffixes=("_home", "_away"),
-    )
-
-    # Keep only those rows where the match date is between from_away and
-    # to_away, when those columns are not null.
-    matches_with_coords = matches_with_coords[
-        (
-            matches_with_coords["from_away"].isnull()
-            | (matches_with_coords["date"] >= matches_with_coords["from_away"])
-        )
-        & (
-            matches_with_coords["to_away"].isnull()
-            | (matches_with_coords["date"] <= matches_with_coords["to_away"])
-        )
-    ]
-
-    # Calculate travel distance in kilometers for each match
-    matches_with_coords["travel_distance"] = matches_with_coords.apply(
-        lambda row: geodesic(
-            (row["latitude_home"], row["longitude_home"]),
-            (row["latitude_away"], row["longitude_away"]),
-        ).kilometers,
-        axis=1,
-    )
-
-    # Keep only relevant columns
-    matches_with_coords = matches_with_coords[
-        [
-            "date",
-            "home_team",
-            "away_team",
-            "home_rest_days",
-            "away_rest_days",
-            "venue_home",
-            "travel_distance",
-        ]
-    ].rename(columns={"venue_home": "venue"})
-    matches_with_coords = matches_with_coords.sort_values(
-        by="date"
-    ).reset_index(drop=True)
-
-    print(matches_with_coords.head(20))
-
-    # Save the rest days and venue data to a CSV file
-    matches_with_coords.to_csv(output_file, index=False)
+    # Keep only the relevant columns
+    df_all = df_all[["league", "date", "home_team", "away_team", "venue"]]
+    # Save the data to a CSV file for future reference
+    df_all.to_csv(output_file, index=False)
 
 
 def fetch_lineups():
@@ -684,9 +564,9 @@ def fetch_managers(use_cache=True):
     managers_df.to_csv(output_file, index=False)
 
 
-# fetch_schedules_and_venues()
+fetch_schedules_and_venues()
 # fetch_lineups()
-fetch_playing_times()
+# fetch_playing_times()
 # There's so much data that we will take only a limited number of versions.
 # fetch_player_attributes(days_between_versions=30)
 # fetch_match_stats()
