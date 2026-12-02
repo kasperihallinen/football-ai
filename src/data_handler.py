@@ -3,10 +3,13 @@
 # It contains functions to clean, transform, and combine the data into a
 # unified format for further analysis and modeling.
 
+import os
 import pandas as pd
+import json
 
 FBREF_PATH = "./data/fbref/"
 XGABORA_PATH = "./data/xgabora_github/"
+SPORTS_MOLE_PATH = "./data/sports_mole/processed_previews/"
 
 
 def calculate_cumulative_standings():
@@ -128,6 +131,12 @@ def calculate_cumulative_standings():
 
     standings = standings.sort_values(["season", "date", "rank"])
 
+    # Calculate percentage of points earned (CPTS / (MP * 3)) and handle division by zero
+    standings["PTSP"] = standings.apply(
+        lambda row: row["CPTS"] / (row["MP"] * 3) if row["MP"] > 0 else 0,
+        axis=1,
+    )
+
     # Keep only the relevant columns
     standings = standings[
         [
@@ -139,6 +148,7 @@ def calculate_cumulative_standings():
             "CD",
             "CL",
             "CPTS",
+            "PTSP",
             "CGF",
             "CGA",
             "CGD",
@@ -153,4 +163,59 @@ def calculate_cumulative_standings():
     standings.to_csv(output_file, index=False)
 
 
+def form_textual_dataset(output_file, seasons):
+    """
+    Create a textual training/validation dataset for the model.
+    The resulting JSONL file contains
+    - state (the article text),
+    - question (Will the match be a home win, draw, or away win?),
+    - options (the possible outcomes), and
+    - label (the actual outcome).
+    """
+    question = "Will the match be a home win, draw, or away win?"
+    # fmt: off
+    options = [
+        {"id": "home_win", "description": "The home team wins the match."},
+        {"id": "draw", "description": "The match ends in a draw."},
+        {"id": "away_win", "description": "The away team wins the match."},
+    ]
+    # fmt: on
+
+    jsonl_data = []
+
+    for folder in seasons:
+        print(f"\nProcessing season: {folder}")
+        for file in os.listdir(SPORTS_MOLE_PATH + folder):
+            if file.endswith(".json"):
+                with open(SPORTS_MOLE_PATH + folder + "/" + file, "r") as f:
+                    data = json.load(f)
+                    new_object = {
+                        "state": data["article_text"].replace("\xa0", " "),
+                        "question": question,
+                        "options": options,
+                        "label": data["result"],
+                    }
+                    jsonl_data.append(new_object)
+
+    # Save to JSONL file
+    with open(output_file, "w") as f:
+        for entry in jsonl_data:
+            f.write(json.dumps(entry) + "\n")
+
+    print(f"\nTextual dataset saved to {output_file}")
+
+
 calculate_cumulative_standings()
+
+# Form textual training data
+training_output_file = "data/textual_training_data.jsonl"
+seasons = ["2018_2019", "2019_2020", "2020_2021", "2021_2022", "2022_2023"]
+form_textual_dataset(training_output_file, seasons)
+# Form textual validation data
+validation_output_file = "data/textual_validation_data.jsonl"
+seasons = ["2023_2024"]
+form_textual_dataset(validation_output_file, seasons)
+# Form textual test data
+test_output_file = "data/textual_test_data.jsonl"
+seasons = ["2024_2025", "2025_2026"]
+form_textual_dataset(test_output_file, seasons)

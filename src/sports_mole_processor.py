@@ -291,6 +291,8 @@ for year in YEARS:
         # REMOVE_STARTING_FROM_PHRASES
         for phrase in REMOVE_STARTING_FROM_PHRASES:
             article_text = article_text.split(phrase)[0].strip()
+        # Remove special characters
+        article_text = article_text.replace("\xa0", " ")
         # Split into words and strip leading/trailing whitespace from each word.
         article_text = h1_text + ". " + " ".join(article_text.split()).strip()
 
@@ -313,9 +315,9 @@ for year in YEARS:
             exit(1)
 
         if scores[0] > scores[1]:
-            result = "home"
+            result = "home_win"
         elif scores[0] < scores[1]:
-            result = "away"
+            result = "away_win"
         else:
             result = "draw"
 

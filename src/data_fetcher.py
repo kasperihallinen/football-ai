@@ -218,8 +218,16 @@ def fetch_lineups():
     """
     Fetches the lineups for Premier League teams across multiple seasons from
     FBref using the soccerdata package.
-    The resulting CSV contains the date of the match, home team, away team, and
-    the lineups for both teams.
+    The resulting CSV contains the following columns:
+    - date,
+    - home_team,
+    - away_team,
+    - jersey_number,
+    - player,
+    - team,
+    - is_starter,
+    - position,
+    - minutes_played.
     """
 
     custom_data_dir = PROJECT_ROOT / "data" / "fbref" / "raw_data"
@@ -264,10 +272,70 @@ def fetch_lineups():
     unify_team_names(lineups_df, "away_team")
     unify_team_names(lineups_df, "team")
 
+    lineups_df = lineups_df.reset_index(drop=True)
+    # Keep only relevant columns
+    lineups_df = lineups_df[
+        [
+            "date",
+            "home_team",
+            "away_team",
+            "jersey_number",
+            "player",
+            "team",
+            "is_starter",
+            "position",
+            "minutes_played",
+        ]
+    ]
+
     print(lineups_df.head(20))
 
     # Save the lineups data to a CSV file
     lineups_df.to_csv(output_file, index=False)
+
+
+def fetch_playing_times():
+    """
+    Fetches the playing times for Premier League teams across multiple seasons
+    from FBref using the soccerdata package.
+    The resulting CSV contains the following columns:
+    - season,
+    - player,
+    - team,
+    - MP (Matches played)
+    - Min (minutes played)
+    """
+
+    custom_data_dir = PROJECT_ROOT / "data" / "fbref" / "raw_data"
+    output_file = "./data/fbref/playing_times.csv"
+    # Take all seasons from 94-95 to make sure that the full experience of
+    # the players is captured.
+    seasons = []
+    for year in range(1994, 2025):
+        season_str = f"{str(year)[-2:]}-{str(year + 1)[-2:]}"
+        seasons.append(season_str)
+
+    # Initialize FBref reader with Premier League across multiple seasons
+    fbref = sd.FBref(
+        leagues=["ENG-Premier League"],
+        seasons=seasons,
+        data_dir=custom_data_dir,
+    )
+
+    # This will aggregate playing times from all matches into one DataFrame
+    playing_times_df = fbref.read_player_season_stats(stat_type="playing_time")
+
+    # Keep only relevant columns
+    playing_times_df = playing_times_df["Playing Time"]
+    playing_times_df = playing_times_df.reset_index()
+    playing_times_df = playing_times_df[
+        ["season", "player", "team", "MP", "Min"]
+    ]
+
+    print(playing_times_df.head(20))
+
+    # Save the playing times data to a CSV file
+    playing_times_df.to_csv(output_file, index=False)
 
 
 def fetch_player_attributes(days_between_versions=60):
@@ -616,8 +684,9 @@ def fetch_managers(use_cache=True):
     managers_df.to_csv(output_file, index=False)
 
 
-fetch_schedules_and_venues()
+# fetch_schedules_and_venues()
 # fetch_lineups()
+fetch_playing_times()
 # There's so much data that we will take only a limited number of versions.
 # fetch_player_attributes(days_between_versions=30)
 # fetch_match_stats()
