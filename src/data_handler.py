@@ -5,6 +5,7 @@
 
 import os
 import pandas as pd
+import numpy as np
 import json
 from geopy.distance import geodesic
 
@@ -169,8 +170,8 @@ def calculate_standings():
     match results.
     The resulting csv contains the season, date, team, and the following
     cumulative stats before each matchday: matches played (MP), wins (CW), draws
-    (CD), losses (CL), points (CPTS), goals for (CGF), goals against (CGA),
-    goal difference (CGD), and rank.
+    (CD), losses (CL), points (CPTS), percentage of available points (PTSP),
+    goals for (CGF), goals against (CGA), goal difference (CGD), and rank.
     """
     output_file = XGABORA_PATH + "cumulative_standings.csv"
     df = pd.read_csv(XGABORA_PATH + "match_data.csv")
@@ -314,7 +315,22 @@ def calculate_standings():
     standings.to_csv(output_file, index=False)
 
 
-def calculate_team_form(gamma=0.33):
+def get_final_standings():
+    """
+    Get the final standings for each season from the cumulative standings.
+    """
+    df = pd.read_csv(XGABORA_PATH + "cumulative_standings.csv")
+
+    # Get the last matchday for each season
+    final_standings = df.groupby("season").apply(
+        lambda x: x[x["date"] == x["date"].max()]
+    )
+    final_standings = final_standings.reset_index(drop=True)
+
+    return final_standings
+
+
+def calculate_team_forms(gamma=0.33):
     """
     Calculate the form of each team before each match based on their results
     each season.
@@ -381,6 +397,187 @@ def calculate_team_form(gamma=0.33):
     df.to_csv(output_file, index=False)
 
 
+def calculate_recent_performance(window=5):
+    """
+    Calculate the recent performance of each team before each match based on
+    their results in the last `window` matches.
+    The resulting csv contains the season, date, home_team, away_team,
+    home_recent_performance, and away_recent_performance before the match.
+    """
+    output_file = XGABORA_PATH + "recent_performance.csv"
+    df = pd.read_csv(XGABORA_PATH + "match_data.csv")
+
+    # Ensure chronological order
+    df = df.sort_values("date").reset_index(drop=True)
+    df["match_id"] = df.index  # Unique ID to merge back later
+
+    # Extract Home team perspective
+    home_df = df[
+        [
+            "match_id",
+            "date",
+            "season",
+            "home_team",
+            "FTHome",
+            "FTAway",
+            "HomeTarget",
+            "AwayTarget",
+            "HomeFouls",
+            "AwayFouls",
+            "HomeCorners",
+            "AwayCorners",
+            "HomeYellow",
+            "AwayYellow",
+            "HomeRed",
+            "AwayRed",
+        ]
+    ].copy()
+
+    # Extract Away team perspective
+    away_df = df[
+        [
+            "match_id",
+            "date",
+            "season",
+            "away_team",
+            "FTAway",
+            "FTHome",
+            "AwayTarget",
+            "HomeTarget",
+            "AwayFouls",
+            "HomeFouls",
+            "AwayCorners",
+            "HomeCorners",
+            "AwayYellow",
+            "HomeYellow",
+            "AwayRed",
+            "HomeRed",
+        ]
+    ].copy()
+
+    new_columns = [
+        "match_id",
+        "date",
+        "season",
+        "team",
+        "goals_for",
+        "goals_against",
+        "shots_on_target_for",
+        "shots_on_target_against",
+        "fouls_for",
+        "fouls_against",
+        "corners_for",
+        "corners_against",
+        "yellow_cards_for",
+        "yellow_cards_against",
+        "red_cards_for",
+        "red_cards_against",
+    ]
+
+    home_df.columns = new_columns
+    away_df.columns = new_columns
+
+    # Combine into one chronological list per team
+    team_stats = pd.concat([home_df, away_df]).sort_values(
+        ["team", "date", "match_id"]
+    )
+
+    # Calculate match points (3 for win, 1 for draw, 0 for loss)
+    team_stats["points"] = np.select(
+        [
+            team_stats["goals_for"] > team_stats["goals_against"],
+            team_stats["goals_for"] == team_stats["goals_against"],
+        ],
+        [3, 1],
+        default=0,
+    )
+
+    # Define the columns we want rolling stats for
+    cols_to_roll = [
+        "points",
+        "goals_for",
+        "goals_against",
+        "shots_on_target_for",
+        "shots_on_target_against",
+        "fouls_for",
+        "fouls_against",
+        "corners_for",
+        "corners_against",
+        "yellow_cards_for",
+        "yellow_cards_against",
+        "red_cards_for",
+        "red_cards_against",
+    ]
+
+    # Group by team and calculate rolling averages (shifted by 1 to avoid
+    # leakage)
+    for col in cols_to_roll:
+        team_stats[f"{col}_{window}"] = team_stats.groupby(["season", "team"])[
+            col
+        ].transform(lambda x: x.shift(1).rolling(window, min_periods=1).mean())
+
+    # Calculate weighted points over the last `window` matches
+    team_stats[f"weighted_points"] = team_stats.groupby(["season", "team"])[
+        "points"
+    ].transform(lambda x: x.shift(1).ewm(span=window).mean())
+
+    # Store the points gathered from the previous match
+    team_stats["previous_points"] = team_stats.groupby(["season", "team"])[
+        "points"
+    ].shift(1)
+
+    roll_cols = [f"{col}_{window}" for col in cols_to_roll]
+    roll_cols.append(f"weighted_points")
+    roll_cols.append("previous_points")
+
+    # Merge back for Home team
+    home_roll = team_stats[["match_id", "team"] + roll_cols].rename(
+        columns={c: f"Home_{c}" for c in roll_cols}
+    )
+    df = df.merge(
+        home_roll,
+        left_on=["match_id", "home_team"],
+        right_on=["match_id", "team"],
+    ).drop(columns=["team"])
+
+    # Merge back for Away team
+    away_roll = team_stats[["match_id", "team"] + roll_cols].rename(
+        columns={c: f"Away_{c}" for c in roll_cols}
+    )
+    df = df.merge(
+        away_roll,
+        left_on=["match_id", "away_team"],
+        right_on=["match_id", "team"],
+    ).drop(columns=["match_id", "team"])
+
+    # Keep only relevant columns
+    df = df[
+        ["season", "date", "home_team", "away_team"]
+        + [f"Home_{c}" for c in roll_cols]
+        + [f"Away_{c}" for c in roll_cols]
+    ]
+
+    # Calculate the percentage of points earned in the last `window` matches
+    # fmt: off
+    df[f"Home_points_percentage_{window}"] = df[
+        f"Home_points_{window}"] / 3
+    df[f"Away_points_percentage_{window}"] = df[
+        f"Away_points_{window}"] / 3
+
+    df[f"Home_weighted_points_percentage"] = df[
+        f"Home_weighted_points"] / 3
+    df[f"Away_weighted_points_percentage"] = df[
+        f"Away_weighted_points"] / 3
+
+    # fmt: on
+
+    print("\nRecent Performance:")
+    print(df.tail(20))
+
+    print(f"\nSaving recent performance to {output_file}")
+    df.to_csv(output_file, index=False)
+
+
 def form_textual_dataset(output_file, seasons):
     """
     Create a textual training/validation dataset for the model.
@@ -426,7 +623,9 @@ def form_textual_dataset(output_file, seasons):
 # calculate_rest_days()
 # calculate_travel_distances()
 # calculate_cumulative_standings()
-calculate_team_form(gamma=0.33)
+# calculate_team_forms(gamma=0.33)
+# get_final_standings()
+calculate_recent_performance(window=5)
 
 # # Form textual training data
 # training_output_file = "data/textual_training_data.jsonl"
