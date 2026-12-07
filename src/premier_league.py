@@ -25,7 +25,7 @@ TEAMS = {
     },
     "aston villa": {
         "seasons": {2012, 2013, 2014, 2015, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026},
-        "all_names": ['aston villa'],
+        "all_names": ['aston villa', 'villa', 'aston vila'],
         "sports_mole_name": 'aston-villa',
         "home_venue": {
             'Villa Park': {
@@ -35,7 +35,7 @@ TEAMS = {
     },
     "bournemouth": {
         "seasons": {2015, 2016, 2017, 2018, 2019, 2022, 2023, 2024, 2025, 2026},
-        "all_names": ['bournemouth', 'afc bournemouth'],
+        "all_names": ['bournemouth', 'afc bournemouth', 'bournmeouth'],
         "sports_mole_name": 'bournemouth',
         "home_venue": {
             'Vitality Stadium': {
