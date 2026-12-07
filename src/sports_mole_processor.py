@@ -355,10 +355,26 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
                 )
 
             # Also remove the newlines after the possible lineup phrase.
-            lineup_phrase = "possible starting lineup:"
+            lineup_phrase = "starting lineup:"
             article_text = article_text.replace(
                 f"{lineup_phrase}\n\n", f"{lineup_phrase} "
             )
+
+            # Extract the possible lineups
+            paragraphs = article_text.split("\n\n")
+            both_lineups = []
+            for paragraph in paragraphs:
+                if lineup_phrase in paragraph:
+                    lineup = paragraph.split(lineup_phrase)[1].strip()
+                    names = re.split(r"[,;\s]+", lineup)
+                    both_lineups.append(names)
+
+            # Print a warning if lineups were not found for both teams
+            if len(both_lineups) != 2:
+                print(
+                    f"Warning: Possible lineups not found for both teams in {html_file_path}."
+                )
+                exit(1)
 
             # Print the article name if the article text is less than 2000
             # characters. This means that we have not extracted the article
@@ -397,6 +413,8 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
                 "result": result,
                 "article_url": html_file,
                 "scraped_at": "2026-10-08",
+                "home_lineup": (both_lineups[0]),
+                "away_lineup": (both_lineups[1]),
                 "article_text": article_text,
             }
 

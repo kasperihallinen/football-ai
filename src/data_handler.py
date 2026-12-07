@@ -7,6 +7,7 @@ import os
 import pandas as pd
 import numpy as np
 import json
+import re
 from geopy.distance import geodesic
 
 from premier_league import (
@@ -627,15 +628,15 @@ def form_textual_dataset(output_file, seasons):
 # get_final_standings()
 # calculate_recent_performance(window=5)
 
-# Form textual training data
-training_output_file = "data/textual_training_data.jsonl"
-seasons = ["2018_2019", "2019_2020", "2020_2021", "2021_2022", "2022_2023"]
-form_textual_dataset(training_output_file, seasons)
-# Form textual validation data
-validation_output_file = "data/textual_validation_data.jsonl"
-seasons = ["2023_2024"]
-form_textual_dataset(validation_output_file, seasons)
-# Form textual test data
-test_output_file = "data/textual_test_data.jsonl"
-seasons = ["2024_2025", "2025_2026"]
-form_textual_dataset(test_output_file, seasons)
+# # Form textual training data
+# training_output_file = "data/textual_training_data.jsonl"
+# seasons = ["2018_2019", "2019_2020", "2020_2021", "2021_2022", "2022_2023"]
+# form_textual_dataset(training_output_file, seasons)
+# # Form textual validation data
+# validation_output_file = "data/textual_validation_data.jsonl"
+# seasons = ["2023_2024"]
+# form_textual_dataset(validation_output_file, seasons)
+# # Form textual test data
+# test_output_file = "data/textual_test_data.jsonl"
+# seasons = ["2024_2025", "2025_2026"]
+# form_textual_dataset(test_output_file, seasons)

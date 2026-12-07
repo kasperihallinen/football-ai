@@ -1,5 +1,6 @@
 data
 models/*
+results/*
 src/test.py
 src/von_test.py
 __pycache__/
