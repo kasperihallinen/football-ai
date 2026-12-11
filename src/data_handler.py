@@ -8,17 +8,22 @@ import pandas as pd
 import numpy as np
 import json
 import re
+from unidecode import unidecode
 from geopy.distance import geodesic
 
 from premier_league import (
     TEAMS,
+    SPORTS_MOLE_TO_FBREF,
     unify_venue_names,
     get_venues_df,
 )
 
 FBREF_PATH = "./data/fbref/"
+SOFIFA = "./data/sofifa/"
+SPORTS_MOLE_PATH = "./data/sports_mole/"
+SM_PREVIEWS_PATH = SPORTS_MOLE_PATH + "processed_previews/"
+WIKIPEDIA_PATH = "./data/wikipedia/"
 XGABORA_PATH = "./data/xgabora_github/"
-SPORTS_MOLE_PATH = "./data/sports_mole/processed_previews/"
 
 
 def calculate_rest_days():
@@ -579,9 +584,332 @@ def calculate_recent_performance(window=5):
     df.to_csv(output_file, index=False)
 
 
+def calculate_matches_since_manager_started():
+    """
+    Calculate the number of matches since the current manager started managing
+    each team before each match.
+    The resulting csv contains the date, home_team, away_team,
+    home_manager_matches, and away_manager_matches before the match.
+    """
+    output_file = WIKIPEDIA_PATH + "manager_matches.csv"
+    managers_df = pd.read_csv(WIKIPEDIA_PATH + "managers.csv")
+    df = pd.read_csv(FBREF_PATH + "all_competitions_schedules.csv")
+
+    # Ensure chronological order
+    df = df.sort_values("date").reset_index(drop=True)
+    df["match_id"] = df.index  # Unique ID to merge back later
+
+    # Create a DataFrame for Home team perspective
+    home_df = (
+        df[["match_id", "date", "home_team"]]
+        .copy()
+        .rename(columns={"home_team": "team"})
+    )
+
+    # Create a DataFrame for Away team perspective
+    away_df = (
+        df[["match_id", "date", "away_team"]]
+        .copy()
+        .rename(columns={"away_team": "team"})
+    )
+
+    # Combine both perspectives into one DataFrame
+    combined_df = pd.concat([home_df, away_df]).sort_values(
+        ["team", "date", "match_id"]
+    )
+
+    # Find the managers for each team.
+    combined_df = combined_df.merge(
+        managers_df,
+        on=["team"],
+        how="left",
+    )
+    # Keep only those rows that have a manager.
+    combined_df = combined_df[combined_df["manager_name"].notnull()]
+    # Date of the match should be between the manager's start and end date
+    combined_df = combined_df[
+        (combined_df["date"] > combined_df["start_date"])
+        & (
+            combined_df["end_date"].isnull()
+            | (combined_df["date"] <= combined_df["end_date"])
+        )
+    ]
+    # Calculate matches since manager started
+    combined_df["manager_matches"] = combined_df.groupby(
+        ["team", "manager_name"]
+    ).cumcount()
+
+    # Merge back for Home team
+    home_matches_df = combined_df[
+        ["match_id", "team", "manager_matches"]
+    ].rename(
+        columns={
+            "team": "home_team",
+            "manager_matches": "home_manager_matches",
+        }
+    )
+    df = df.merge(
+        home_matches_df,
+        left_on=["match_id", "home_team"],
+        right_on=["match_id", "home_team"],
+        how="left",
+    )
+
+    # Merge back for Away team
+    away_matches_df = combined_df[
+        ["match_id", "team", "manager_matches"]
+    ].rename(
+        columns={
+            "team": "away_team",
+            "manager_matches": "away_manager_matches",
+        }
+    )
+    df = df.merge(
+        away_matches_df,
+        left_on=["match_id", "away_team"],
+        right_on=["match_id", "away_team"],
+        how="left",
+    )
+
+    # Keep only premier league matches from 2018-08-01 onwards
+    df = df[
+        (df["date"] >= "2018-08-01") & (df["league"] == "ENG-Premier League")
+    ]
+
+    # Keep only relevant columns
+    df = df[
+        [
+            "date",
+            "home_team",
+            "away_team",
+            "home_manager_matches",
+            "away_manager_matches",
+        ]
+    ]
+
+    print("\nMatches Since Manager Started:")
+    print(df.tail(20))
+
+    # Print any rows that have null values.
+    null_rows = df[df.isnull().any(axis=1)]
+    if not null_rows.empty:
+        print("\nRows with null values:")
+        print(null_rows)
+
+    print(f"\nSaving matches since manager started to {output_file}")
+    df.to_csv(output_file, index=False)
+
+
+def extract_predicted_lineups():
+    """
+    Extract the predicted lineups for each match from the Sports Mole data.
+    The resulting JSON file has the following structure:
+    {
+        "date": "2023-01-01",
+        "home_team": "Team A",
+        "away_team": "Team B",
+        "home_lineup": ["Player 1", "Player 2", ...],
+        "away_lineup": ["Player 1", "Player 2", ...]
+    }
+    """
+    output_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
+    lineup_phrase = "starting lineup:"
+    json_data = []
+
+    def process_lineup(lineup, file):
+        # Split the lineup string into individual player names
+        players = re.split(r"[,;:.]+", lineup)
+        processed_players = []
+
+        # Split into parts and remove parts that are less than 2 characters long
+        for player in players:
+            parts = player.strip().split(" ")
+            parts = [part for part in parts if len(part) > 1]
+            processed_players.append(" ".join(parts))
+
+        # Skip player if player name is less than 2 characters long
+        processed_players = [
+            player.strip()
+            for player in processed_players
+            if len(player.strip()) > 1
+        ]
+
+        # Handle exceptions for specific files
+        # In cardiff-vs-arsenal_334575.json, Paterson and Zohore are
+        # separated only with a space, so we need to split them into two
+        # players.
+        if file == "cardiff-vs-arsenal_334575.json":
+            if "Paterson Zohore" in processed_players:
+                processed_players.remove("Paterson Zohore")
+                processed_players.append("Paterson")
+                processed_players.append("Zohore")
+        # In crystal-palace-vs-spurs_426056.json, Hojbjerg and Bergwijn are
+        # separated only with a space, so we need to split them into two
+        # players.
+        if file == "crystal-palace-vs-spurs_426056.json":
+            if "Hojbjerg Bergwijn" in processed_players:
+                processed_players.remove("Hojbjerg Bergwijn")
+                processed_players.append("Hojbjerg")
+                processed_players.append("Bergwijn")
+        # In man-utd-vs-aston-villa_573355.json, there are 12 names in the
+        # lineup. It was decided to remove Garnacho, as the article states that
+        # he is "believed to be facing an uncertain future at Old Trafford".
+        if file == "man-utd-vs-aston-villa_573355.json":
+            if "Garnacho" in processed_players:
+                processed_players.remove("Garnacho")
+
+        return processed_players
+
+    for folder in os.listdir(SM_PREVIEWS_PATH):
+        print(f"\nProcessing season: {folder}")
+        for file in os.listdir(SM_PREVIEWS_PATH + folder):
+            if file.endswith(".json"):
+                with open(
+                    SM_PREVIEWS_PATH + folder + "/" + file,
+                    "r",
+                    encoding="utf-8",
+                ) as f:
+                    data = json.load(f)
+
+                # Extract the possible lineups
+                article_text = data["article_text"]
+                paragraphs = article_text.split("\n\n")
+                both_lineups = []
+
+                for paragraph in paragraphs:
+                    if lineup_phrase in paragraph:
+                        lineup = paragraph.split(lineup_phrase)[1].strip()
+                        both_lineups.append(process_lineup(lineup, file))
+
+                # fmt: off
+                # Print a warning if lineups were not found for both teams
+                if (
+                    len(both_lineups) != 2 or 
+                    len(both_lineups[0]) != 11 or 
+                    len(both_lineups[1]) != 11
+                ):
+                # fmt: on
+                    print(
+                        f"Warning: Possible lineups not found correctly in {file} on date {data['match_date']}."
+                    )
+
+                new_object = {
+                    "date": data["match_date"],
+                    "home_team": data["home_team"],
+                    "away_team": data["away_team"],
+                    "home_lineup": both_lineups[0],
+                    "away_lineup": both_lineups[1],
+                }
+                json_data.append(new_object)
+
+    # Save to JSON file
+    with open(output_file, "w", encoding="utf-8") as f:
+        json.dump(json_data, f, indent=4, ensure_ascii=False)
+
+
+def calculate_player_rotations(n=5):
+    """
+    Calculate the number of changes made to the starting lineup compared to the
+    previous match and to the last 'n' matches. The number of changes compared
+    to the last 'n' matches is calculated in two different ways: the average
+    number of changes from one match to the next over the last 'n' matches, and
+    the number of unique players used in the last 'n' matches.
+    The resulting csv contains the date, home_team, away_team,
+    home_changes, away_changes, home_changes_5, away_changes_5, home_unique_5
+    and away_unique_5.
+    """
+    output_file = FBREF_PATH + "player_rotations.csv"
+    real_df = pd.read_csv(FBREF_PATH + "lineups.csv")
+    predicted_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
+
+    # Remove accented characters from player names
+    real_df["player"] = real_df["player"].str.lower().apply(unidecode)
+    # Get the unique players for each team
+    players_per_team = real_df.groupby("team")["player"].apply(set).to_dict()
+    for team, players in players_per_team.items():
+        unique_parts = set()
+        for player in players:
+            player = player.strip().lower()
+            # Split on both spaces and hyphens to get the parts of the player's
+            # name
+            parts = re.split(r"[\s-]+", player)
+            # Make every combination of the parts of the player's name and add
+            # them to the set of unique parts
+            for i in range(len(parts)):
+                for j in range(i + 1, len(parts) + 1):
+                    unique_parts.add(" ".join(parts[i:j]))
+                    unique_parts.add("-".join(parts[i:j]))
+
+        players_per_team[team].update(unique_parts)
+
+    with open(predicted_file, "r", encoding="utf-8") as f:
+        predicted_data = json.load(f)
+
+    missing_unique_players = set()
+    missing_full_names = set()
+    for i, match in enumerate(predicted_data):
+        # Skip matches that are after 2026-08-01
+        if match["date"] > "2026-08-01":
+            continue
+
+        # Get the unique parts for the home team
+        home_unique_parts = players_per_team.get(match["home_team"], set())
+        # Get the unique parts for the away team
+        away_unique_parts = players_per_team.get(match["away_team"], set())
+
+        for player in match["home_lineup"]:
+            player = player.strip().lower()
+            # Check if the player's name is in the SPORTS_MOLE_TO_FBREF
+            # dictionary
+            if player in SPORTS_MOLE_TO_FBREF and SPORTS_MOLE_TO_FBREF[player]:
+                # Check if the dict value is a tuple (for cases where we also
+                # have to check the team name)
+                if isinstance(SPORTS_MOLE_TO_FBREF[player], tuple):
+                    if SPORTS_MOLE_TO_FBREF[player][1] == match["home_team"]:
+                        player = SPORTS_MOLE_TO_FBREF[player][0]
+                else:
+                    player = SPORTS_MOLE_TO_FBREF[player]
+                player = unidecode(player).lower()
+            surname = player.split(" ")[-1]
+            if player not in home_unique_parts:
+                if surname not in home_unique_parts:
+                    missing_unique_players.add((player, match["home_team"]))
+                else:
+                    missing_full_names.add((player, match["home_team"]))
+
+        for player in match["away_lineup"]:
+            player = player.strip().lower()
+            # Check if the player's name is in the SPORTS_MOLE_TO_FBREF
+            # dictionary
+            if player in SPORTS_MOLE_TO_FBREF and SPORTS_MOLE_TO_FBREF[player]:
+                # Check if the dict value is a tuple (for cases where we also
+                # have to check the team name)
+                if isinstance(SPORTS_MOLE_TO_FBREF[player], tuple):
+                    if SPORTS_MOLE_TO_FBREF[player][1] == match["away_team"]:
+                        player = unidecode(
+                            SPORTS_MOLE_TO_FBREF[player][0]
+                        ).lower()
+                else:
+                    player = unidecode(SPORTS_MOLE_TO_FBREF[player]).lower()
+            surname = player.split(" ")[-1]
+            if player not in away_unique_parts:
+                if surname not in away_unique_parts:
+                    missing_unique_players.add((player, match["away_team"]))
+                else:
+                    missing_full_names.add((player, match["away_team"]))
+
+    print(f"Missing unique players: {len(missing_unique_players)}")
+    for player in sorted(missing_unique_players):
+        print(f"{player[0]} | {player[1]}")
+
+    print(f"Missing full names: {len(missing_full_names)}")
+    for player in sorted(missing_full_names):
+        print(f"{player[0]} | {player[1]}")
+
+
 def form_textual_dataset(output_file, seasons):
     """
-    Create a textual training/validation dataset for the model.
+    Create a textual training/validation/test dataset for the model.
     The resulting JSONL file contains
     - state (the article text),
     - question (Will the match be a home win, draw, or away win?),
@@ -601,12 +929,16 @@ def form_textual_dataset(output_file, seasons):
 
     for folder in seasons:
         print(f"\nProcessing season: {folder}")
-        for file in os.listdir(SPORTS_MOLE_PATH + folder):
+        for file in os.listdir(SM_PREVIEWS_PATH + folder):
             if file.endswith(".json"):
-                with open(SPORTS_MOLE_PATH + folder + "/" + file, "r") as f:
+                with open(
+                    SM_PREVIEWS_PATH + folder + "/" + file,
+                    "r",
+                    encoding="utf-8",
+                ) as f:
                     data = json.load(f)
                     new_object = {
-                        "state": data["article_text"].replace("\xa0", " "),
+                        "state": data["article_text"],
                         "question": question,
                         "options": options,
                         "label": data["result"],
@@ -614,9 +946,9 @@ def form_textual_dataset(output_file, seasons):
                     jsonl_data.append(new_object)
 
     # Save to JSONL file
-    with open(output_file, "w") as f:
+    with open(output_file, "w", encoding="utf-8") as f:
         for entry in jsonl_data:
-            f.write(json.dumps(entry) + "\n")
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     print(f"\nTextual dataset saved to {output_file}")
 
@@ -627,8 +959,11 @@ def form_textual_dataset(output_file, seasons):
 # calculate_team_forms(gamma=0.33)
 # get_final_standings()
 # calculate_recent_performance(window=5)
+# calculate_matches_since_manager_started()
+# extract_predicted_lineups()
+calculate_player_rotations(n=5)
 
-# # Form textual training data
+# Form textual training data
 # training_output_file = "data/textual_training_data.jsonl"
 # seasons = ["2018_2019", "2019_2020", "2020_2021", "2021_2022", "2022_2023"]
 # form_textual_dataset(training_output_file, seasons)

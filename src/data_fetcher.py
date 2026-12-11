@@ -1,5 +1,6 @@
 # This file contains functions to fetch and calculate
-# - schedules, venues, and lineups from FBref,
+# - schedules, venues, lineups and playing times from FBref,
+# - injured and suspended players from WhoScored,
 # - player attributes and ratings from SoFIFA,
 # - match stats from Github, and
 # - managers from Wikipedia
@@ -22,6 +23,18 @@ from custom_sofifa import SoFIFA as CustomSoFIFA
 
 pd.set_option("display.max_rows", None)
 pd.set_option("display.max_columns", None)
+
+
+def split_game_column(df):
+    # The 'game' column is in format '2020-09-12 Crystal Palace-Southampton'
+    # Take the date from the 'game' column and convert it to datetime.
+    df["date"] = pd.to_datetime(
+        df["game"].str.split().str[0], format="%Y-%m-%d"
+    )
+    # Take the teams from the 'game' column and split them into home and away
+    # teams.
+    df["home_team"] = df["game"].str.split(n=1).str[1].str.split("-").str[0]
+    df["away_team"] = df["game"].str.split(n=1).str[1].str.split("-").str[1]
 
 
 def fetch_schedules_and_venues():
@@ -134,19 +147,9 @@ def fetch_lineups():
     lineups_df = fbref.read_lineup(force_cache=True)
     lineups_df = lineups_df.reset_index()
 
-    # The 'game' column is in format '2020-09-12 Crystal Palace-Southampton'
-    # Take the date from the 'game' column and convert it to datetime.
-    lineups_df["date"] = pd.to_datetime(
-        lineups_df["game"].str.split().str[0], format="%Y-%m-%d"
-    )
-    # Take the teams from the 'game' column and split them into home and away
-    # teams.
-    lineups_df["home_team"] = (
-        lineups_df["game"].str.split(n=1).str[1].str.split("-").str[0]
-    )
-    lineups_df["away_team"] = (
-        lineups_df["game"].str.split(n=1).str[1].str.split("-").str[1]
-    )
+    # Split the 'game' column into 'date', 'home_team', and 'away_team'
+    split_game_column(lineups_df)
+
     # Unify team names
     unify_team_names(lineups_df, "home_team")
     unify_team_names(lineups_df, "away_team")
@@ -216,6 +219,67 @@ def fetch_playing_times():
 
     # Save the playing times data to a CSV file
     playing_times_df.to_csv(output_file, index=False)
+
+
+def fetch_injuries_and_suspensions():
+    """
+    Fetches the injuries and suspensions for Premier League teams across
+    multiple seasons from WhoScored using the soccerdata package.
+    The resulting CSV contains the following columns:
+    - date,
+    - home_team,
+    - away_team,
+    - team,
+    - player
+    """
+
+    custom_data_dir = PROJECT_ROOT / "data" / "whoscored" / "raw_data"
+    output_file = "./data/whoscored/injuries_and_suspensions.csv"
+
+    # Initialize WhoScored reader with Premier League across multiple seasons
+    whoscored = sd.WhoScored(
+        leagues=["ENG-Premier League"],
+        seasons=[
+            "18-19",
+            "19-20",
+            "20-21",
+            "21-22",
+            "22-23",
+            "23-24",
+            "24-25",
+            "25-26",
+        ],
+        data_dir=custom_data_dir,
+    )
+
+    # This will aggregate injuries and suspensions from all matches into one
+    # DataFrame
+    missing_df = whoscored.read_missing_players()
+    missing_df = missing_df.reset_index()
+
+    # Split the 'game' column into 'date', 'home_team', and 'away_team'
+    split_game_column(missing_df)
+
+    # Unify team names
+    unify_team_names(missing_df, "home_team")
+    unify_team_names(missing_df, "away_team")
+    unify_team_names(missing_df, "team")
+
+    # Print all unique values in the 'reason' and 'status' columns.
+    print("Unique values in 'reason' column:")
+    print(missing_df["reason"].unique())
+    print("\nUnique values in 'status' column:")
+    print(missing_df["status"].unique())
+
+    # Keep only relevant columns
+    missing_df = missing_df[
+        ["date", "home_team", "away_team", "team", "player", "status"]
+    ]
+
+    print(missing_df.head(20))
+
+    # Save the injuries and suspensions data to a CSV file
+    missing_df.to_csv(output_file, index=False)
 
 
 def fetch_player_attributes(days_between_versions=60):
@@ -564,9 +628,10 @@ def fetch_managers(use_cache=True):
     managers_df.to_csv(output_file, index=False)
 
 
-fetch_schedules_and_venues()
+# fetch_schedules_and_venues()
 # fetch_lineups()
 # fetch_playing_times()
+fetch_injuries_and_suspensions()
 # There's so much data that we will take only a limited number of versions.
 # fetch_player_attributes(days_between_versions=30)
 # fetch_match_stats()

@@ -6,6 +6,9 @@ from collections import defaultdict
 import os
 from pathlib import Path
 import json
+import html
+import ftfy
+from unidecode import unidecode
 from premier_league import TEAMS, get_unified_team_name
 
 # The parent folder where the HTML files of the preview articles are saved.
@@ -45,6 +48,34 @@ REMOVE_STARTING_FROM_PHRASES = [
     "Top tip",
     "Top betting tip",
 ]
+
+
+def swap_lineups_in_article_text(article_text, team_names):
+    """
+    Swap the lineups of the two teams in the article text. This is needed for
+    some articles where the lineups are mixed up.
+    """
+    # Split on double newlines to get the paragraphs
+    paragraphs = article_text.split("\n\n")
+    # Find the indices of the paragraphs that contain the lineups
+    for i, paragraph in enumerate(paragraphs):
+        if f"{team_names[0]} possible starting lineup:" in paragraph:
+            home_lineup_index = i
+            home_lineup = paragraph.split("\n")[1]
+        elif f"{team_names[1]} possible starting lineup:" in paragraph:
+            away_lineup_index = i
+            away_lineup = paragraph.split("\n")[1]
+
+    # Swap the lineups
+    paragraphs[home_lineup_index] = (
+        f"{team_names[0]} possible starting lineup:\n{away_lineup}"
+    )
+    paragraphs[away_lineup_index] = (
+        f"{team_names[1]} possible starting lineup:\n{home_lineup}"
+    )
+
+    # Join the paragraphs back together
+    return "\n\n".join(paragraphs)
 
 
 def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
@@ -338,8 +369,7 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
             # REMOVE_STARTING_FROM_PHRASES
             for phrase in REMOVE_STARTING_FROM_PHRASES:
                 article_text = article_text.split(phrase)[0].strip()
-            # Remove special characters
-            article_text = article_text.replace("\xa0", " ")
+
             # Add the title to the text.
             article_text = h1_text + ". " + article_text
 
@@ -354,27 +384,65 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
                     f"{phrase}:\n\n", f"{phrase} "
                 )
 
+            # Tottenham vs Man City from 2018-10-29 and Cardiff vs Man City
+            # from 2018-09-22 articles have the lineups mixed up: Tottenham and
+            # Cardiff lineups are listed under Man City and vice versa. We will
+            # fix that by swapping the lineups in the article text.
+            if match_date_formatted == "2018-10-29" and team_names == [
+                "tottenham",
+                "man city",
+            ]:
+                article_text = swap_lineups_in_article_text(
+                    article_text, ["Tottenham Hotspur", "Manchester City"]
+                )
+            if match_date_formatted == "2018-09-22" and team_names == [
+                "cardiff",
+                "man city",
+            ]:
+                article_text = swap_lineups_in_article_text(
+                    article_text, ["Cardiff City", "Manchester City"]
+                )
+
             # Also remove the newlines after the possible lineup phrase.
             lineup_phrase = "starting lineup:"
             article_text = article_text.replace(
                 f"{lineup_phrase}\n\n", f"{lineup_phrase} "
             )
 
-            # Extract the possible lineups
-            paragraphs = article_text.split("\n\n")
-            both_lineups = []
-            for paragraph in paragraphs:
-                if lineup_phrase in paragraph:
-                    lineup = paragraph.split(lineup_phrase)[1].strip()
-                    names = re.split(r"[,;\s]+", lineup)
-                    both_lineups.append(names)
+            # Fix any encoding issues
+            article_text = html.unescape(article_text)
+            article_text = ftfy.fix_text(article_text)
 
-            # Print a warning if lineups were not found for both teams
-            if len(both_lineups) != 2:
-                print(
-                    f"Warning: Possible lineups not found for both teams in {html_file_path}."
+            # Remove paragraphs that contain any of these strings as they are
+            # not relevant to the match preview.
+            irrelevant_strings = [
+                "18+",
+                "Match odds from our partners",
+                r"\d+/\d+",  # Regex that matches odds like "2/5"
+                "Correct at time of writing, check before placing any bet",
+                "Welcome offer: Up to",
+                "Get a bonus up to",
+                "free bets",
+                "Have a look at the offer",
+                "Get up to £",
+                "Bet £",
+                "Commercial disclaimer",
+                "Betting Offer",
+                "GET IT HERE",
+            ]
+
+            article_text = "\n\n".join(
+                paragraph
+                for paragraph in article_text.split("\n\n")
+                if not any(
+                    re.search(irrelevant_string, paragraph, re.IGNORECASE)
+                    for irrelevant_string in irrelevant_strings
                 )
-                exit(1)
+            )
+
+            # Replace any unicode characters with their closest ASCII
+            # representation using unidecode
+            article_text = unidecode(article_text)
 
             # Print the article name if the article text is less than 2000
             # characters. This means that we have not extracted the article
@@ -413,8 +481,6 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
                 "result": result,
                 "article_url": html_file,
                 "scraped_at": "2026-10-08",
-                "home_lineup": (both_lineups[0]),
-                "away_lineup": (both_lineups[1]),
                 "article_text": article_text,
             }
 
@@ -429,8 +495,8 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
             output_file_path = os.path.join(output_folder, output_file)
 
             # Write the extracted data to the json file with pretty printing.
-            with open(output_file_path, "w") as f:
-                json.dump(article_data, f, indent=4)
+            with open(output_file_path, "w", encoding="utf-8") as f:
+                json.dump(article_data, f, indent=4, ensure_ascii=False)
 
             valid_matches += 1
 
@@ -441,4 +507,4 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
         print(f"Total number of valid matches: {valid_matches}")
 
 
-process_sports_mole_preview_articles(years=list(range(2018, 2027)))
+process_sports_mole_preview_articles(years=list(range(2018, 2019)))
