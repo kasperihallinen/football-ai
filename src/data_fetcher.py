@@ -11,7 +11,13 @@ from pathlib import Path
 import pandas as pd
 import io
 import requests
-from premier_league import TEAMS, SEASONS, unify_team_names
+from unidecode import unidecode
+from premier_league import (
+    SOFIFA_NAME_VARIATIONS,
+    TEAMS,
+    SEASONS,
+    unify_team_names,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CUSTOM_CONFIG_DIR = PROJECT_ROOT / "soccerdata_config"
@@ -155,6 +161,11 @@ def fetch_lineups():
     unify_team_names(lineups_df, "away_team")
     unify_team_names(lineups_df, "team")
 
+    # Standardize player names
+    lineups_df["player"] = lineups_df["player"].str.strip().str.lower()
+    lineups_df["player"] = lineups_df["player"].apply(unidecode)
+    lineups_df["player"] = lineups_df["player"].str.replace("-", " ")
+
     lineups_df = lineups_df.reset_index(drop=True)
     # Keep only relevant columns
     lineups_df = lineups_df[
@@ -206,19 +217,22 @@ def fetch_playing_times():
     )
 
     # This will aggregate playing times from all matches into one DataFrame
-    playing_times_df = fbref.read_player_season_stats(stat_type="playing_time")
+    fbref_df = fbref.read_player_season_stats(stat_type="playing_time")
 
     # Keep only relevant columns
-    playing_times_df = playing_times_df["Playing Time"]
-    playing_times_df = playing_times_df.reset_index()
-    playing_times_df = playing_times_df[
-        ["season", "player", "team", "MP", "Min"]
-    ]
+    fbref_df = fbref_df["Playing Time"]
+    fbref_df = fbref_df.reset_index()
+    fbref_df = fbref_df[["season", "player", "team", "MP", "Min"]]
 
-    print(playing_times_df.head(20))
+    # Standardize player names
+    fbref_df["player"] = fbref_df["player"].str.strip().str.lower()
+    fbref_df["player"] = fbref_df["player"].apply(unidecode)
+    fbref_df["player"] = fbref_df["player"].str.replace("-", " ")
+
+    print(fbref_df.head(20))
 
     # Save the playing times data to a CSV file
-    playing_times_df.to_csv(output_file, index=False)
+    fbref_df.to_csv(output_file, index=False)
 
 
 def fetch_injuries_and_suspensions():
@@ -256,6 +270,11 @@ def fetch_injuries_and_suspensions():
     # DataFrame
     missing_df = whoscored.read_missing_players()
     missing_df = missing_df.reset_index()
+
+    # Standardize player names
+    missing_df["player"] = missing_df["player"].str.strip().str.lower()
+    missing_df["player"] = missing_df["player"].apply(unidecode)
+    missing_df["player"] = missing_df["player"].str.replace("-", " ")
 
     # Split the 'game' column into 'date', 'home_team', and 'away_team'
     split_game_column(missing_df)
@@ -396,6 +415,8 @@ def fetch_player_attributes(days_between_versions=60):
             ):
                 versions_list.append(closest_version.index[0])
 
+    # Drop duplicates
+    versions_list = list(set(versions_list))
     # Cast the versions_list to a list of integers
     versions_list = [int(v) for v in versions_list]
 
@@ -407,47 +428,72 @@ def fetch_player_attributes(days_between_versions=60):
         data_dir=custom_data_dir,
     )
 
-    player_attributes_df = sofifa.read_player_attributes()
+    sofifa_df = sofifa.read_player_attributes()
 
     # Drop duplicate rows
-    player_attributes_df = player_attributes_df.drop_duplicates(
-        subset=["player_id", "version_id"]
-    )
+    sofifa_df = sofifa_df.drop_duplicates(subset=["player_id", "version_id"])
     # Take only the cm and kg amounts from height and weight columns,
     # respectively.
-    player_attributes_df["height"] = (
-        player_attributes_df["height"].str.extract(r"(\d+)cm").astype(float)
+    sofifa_df["height"] = (
+        sofifa_df["height"].str.extract(r"(\d+)cm").astype(float)
     )
-    player_attributes_df["weight"] = (
-        player_attributes_df["weight"].str.extract(r"(\d+)kg").astype(float)
+    sofifa_df["weight"] = (
+        sofifa_df["weight"].str.extract(r"(\d+)kg").astype(float)
     )
     # overall and potential columns are in the format "81 +14".
     # We will take only the first part.
-    player_attributes_df["overall"] = (
-        player_attributes_df["overall"].str.split().str[0]
-    )
-    player_attributes_df["potential"] = (
-        player_attributes_df["potential"].str.split().str[0]
-    )
+    sofifa_df["overall"] = sofifa_df["overall"].str.split().str[0]
+    sofifa_df["potential"] = sofifa_df["potential"].str.split().str[0]
     # Convert value and wage to numeric values, handling cases like
     # '€1.5M' or '€500K'
-    player_attributes_df["value"] = (
-        player_attributes_df["value"]
+    sofifa_df["value"] = (
+        sofifa_df["value"]
         .replace({"€": "", "K": "e3", "M": "e6"}, regex=True)
         .astype(float)
     )
-    player_attributes_df["wage"] = (
-        player_attributes_df["wage"]
+    sofifa_df["wage"] = (
+        sofifa_df["wage"]
         .replace({"€": "", "K": "e3", "M": "e6"}, regex=True)
         .astype(float)
     )
     # Unify team names
-    unify_team_names(player_attributes_df, "team")
+    unify_team_names(sofifa_df, "team")
 
-    print(player_attributes_df.head(20))
+    # Marc Guiu played for sunderland for such a short time (on 2025-08-23 and
+    # 2025-08-30) that it might not be captured in the scraped versions. We will
+    # add a row for him manually by copying his row where 'update' is closest to
+    # 2025-08-23 and changing the team to sunderland.
+    sofifa_df["update"] = pd.to_datetime(
+        sofifa_df["update"], format="%b %d, %Y"
+    )
+    target_date = pd.to_datetime("2025-08-23")
+    valid_rows = sofifa_df[
+        (sofifa_df["player"] == "Marc Guiu Paz")
+        & (sofifa_df["update"] < target_date)
+    ]
+    if not valid_rows.empty:
+        closest_row_index = valid_rows["update"].idxmax()
+        marc_guiu_row = valid_rows.loc[closest_row_index].copy()
+        # Change the team to sunderland
+        marc_guiu_row["team"] = "sunderland"
+        # Add the row to the sofifa dataframe
+        sofifa_df = pd.concat(
+            [sofifa_df, pd.DataFrame([marc_guiu_row])],
+            ignore_index=True,
+        )
+
+    sofifa_df["player"] = sofifa_df["player"].str.strip().str.lower()
+    sofifa_df["player"] = sofifa_df["player"].apply(unidecode)
+    sofifa_df["player"] = sofifa_df["player"].str.replace("-", " ")
+    # Standardize the player name variations
+    sofifa_df["player"] = sofifa_df["player"].apply(
+        lambda x: SOFIFA_NAME_VARIATIONS.get(x, x)
+    )
+
+    print(sofifa_df.head(20))
 
     # Save the player statistics data to a CSV file
-    player_attributes_df.to_csv(output_file, index=False)
+    sofifa_df.to_csv(output_file, index=False)
 
 
 def fetch_match_stats(use_cache=True):
@@ -631,8 +677,8 @@ def fetch_managers(use_cache=True):
 # fetch_schedules_and_venues()
 # fetch_lineups()
 # fetch_playing_times()
-fetch_injuries_and_suspensions()
+# fetch_injuries_and_suspensions()
 # There's so much data that we will take only a limited number of versions.
-# fetch_player_attributes(days_between_versions=30)
+fetch_player_attributes(days_between_versions=30)
 # fetch_match_stats()
 # fetch_managers()

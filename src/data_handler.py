@@ -4,22 +4,26 @@
 # unified format for further analysis and modeling.
 
 import os
+from annotated_types import doc
 import pandas as pd
 import numpy as np
 import json
 import re
 from unidecode import unidecode
 from geopy.distance import geodesic
+import spacy
 
+from name_mapper import (
+    map_lineup_to_sofifa,
+)
 from premier_league import (
     TEAMS,
-    SPORTS_MOLE_TO_FBREF,
     unify_venue_names,
     get_venues_df,
 )
 
 FBREF_PATH = "./data/fbref/"
-SOFIFA = "./data/sofifa/"
+SOFIFA_PATH = "./data/sofifa/"
 SPORTS_MOLE_PATH = "./data/sports_mole/"
 SM_PREVIEWS_PATH = SPORTS_MOLE_PATH + "processed_previews/"
 WIKIPEDIA_PATH = "./data/wikipedia/"
@@ -709,56 +713,110 @@ def extract_predicted_lineups():
         "home_team": "Team A",
         "away_team": "Team B",
         "home_lineup": ["Player 1", "Player 2", ...],
-        "away_lineup": ["Player 1", "Player 2", ...]
+        "away_lineup": ["Player 1", "Player 2", ...],
+        "players_mentioned": ["Player 1", "Player 2", ...]
     }
     """
     output_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
     lineup_phrase = "starting lineup:"
     json_data = []
+    nlp = spacy.load("en_core_web_sm")
 
     def process_lineup(lineup, file):
         # Split the lineup string into individual player names
-        players = re.split(r"[,;:.]+", lineup)
-        processed_players = []
-
-        # Split into parts and remove parts that are less than 2 characters long
-        for player in players:
-            parts = player.strip().split(" ")
-            parts = [part for part in parts if len(part) > 1]
-            processed_players.append(" ".join(parts))
-
-        # Skip player if player name is less than 2 characters long
-        processed_players = [
-            player.strip()
-            for player in processed_players
-            if len(player.strip()) > 1
-        ]
+        players = re.split(r"[,;:]+", lineup)
+        players = [player.strip() for player in players if player.strip()]
 
         # Handle exceptions for specific files
         # In cardiff-vs-arsenal_334575.json, Paterson and Zohore are
         # separated only with a space, so we need to split them into two
         # players.
         if file == "cardiff-vs-arsenal_334575.json":
-            if "Paterson Zohore" in processed_players:
-                processed_players.remove("Paterson Zohore")
-                processed_players.append("Paterson")
-                processed_players.append("Zohore")
+            if "Paterson Zohore" in players:
+                players.remove("Paterson Zohore")
+                players.append("Paterson")
+                players.append("Zohore")
+        # In spurs-vs-burnley_344225.json, Vertonghen and Davies are separated
+        # by a dot and a space, so we need to split them into two players.
+        elif file == "spurs-vs-burnley_344225.json":
+            if "Vertonghen. Davies" in players:
+                players.remove("Vertonghen. Davies")
+                players.append("Vertonghen")
+                players.append("Davies")
         # In crystal-palace-vs-spurs_426056.json, Hojbjerg and Bergwijn are
         # separated only with a space, so we need to split them into two
         # players.
-        if file == "crystal-palace-vs-spurs_426056.json":
-            if "Hojbjerg Bergwijn" in processed_players:
-                processed_players.remove("Hojbjerg Bergwijn")
-                processed_players.append("Hojbjerg")
-                processed_players.append("Bergwijn")
+        elif file == "crystal-palace-vs-spurs_426056.json":
+            if "Hojbjerg Bergwijn" in players:
+                players.remove("Hojbjerg Bergwijn")
+                players.append("Hojbjerg")
+                players.append("Bergwijn")
         # In man-utd-vs-aston-villa_573355.json, there are 12 names in the
         # lineup. It was decided to remove Garnacho, as the article states that
         # he is "believed to be facing an uncertain future at Old Trafford".
-        if file == "man-utd-vs-aston-villa_573355.json":
-            if "Garnacho" in processed_players:
-                processed_players.remove("Garnacho")
+        elif file == "man-utd-vs-aston-villa_573355.json":
+            if "Garnacho" in players:
+                players.remove("Garnacho")
+        # In man-utd-vs-ipswich_603909.json, Maguire and Heaven, and
+        # B. Fernandes and Rashford are separated by a dot and a space, so we
+        # need to split both of them into two players.
+        elif file == "man-utd-vs-ipswich_603909.json":
+            if "Maguire. Heaven" in players:
+                players.remove("Maguire. Heaven")
+                players.append("Maguire")
+                players.append("Heaven")
+            if "B. Fernandes. Rashford" in players:
+                players.remove("B. Fernandes. Rashford")
+                players.append("B. Fernandes")
+                players.append("Rashford")
 
-        return processed_players
+        players = [player.lower().replace("-", " ") for player in players]
+        # Remove dots from player names
+        players = [" ".join(re.split(r"[\s.]+", player)) for player in players]
+
+        # In leicester-vs-liverpool_334713.json, salah is included twice in the
+        # lineup, so we need to replace the other duplicate with mane.
+        if file == "leicester-vs-liverpool_334713.json":
+            if "salah" in players and players.count("salah") > 1:
+                players[players.index("salah")] = "mane"
+        # In liverpool-vs-leicester_348465.json, fabinho is included twice in
+        # the lineup, so we need to replace the first duplicate with milner.
+        elif file == "liverpool-vs-leicester_348465.json":
+            if "fabinho" in players and players.count("fabinho") > 1:
+                players[players.index("fabinho")] = "milner"
+        # In man-utd-vs-sheff-utd_403400.json rashford is included twice in the
+        # lineup, so we need to replace the first duplicate with martial.
+        elif file == "man-utd-vs-sheff-utd_403400.json":
+            if "rashford" in players and players.count("rashford") > 1:
+                players[players.index("rashford")] = "martial"
+        # In watford-vs-bournemouth_376105.json, wilson is included twice in
+        # the lineup, so we need to replace the first duplicate with fraser.
+        elif file == "watford-vs-bournemouth_376105.json":
+            if "wilson" in players and players.count("wilson") > 1:
+                players[players.index("wilson")] = "fraser"
+        # In wolves-vs-bournemouth_403308.json, cook is included twice in the
+        # lineup, so we need to replace the first duplicate with steve cook and
+        # the second with lewis cook.
+        elif file == "wolves-vs-bournemouth_403308.json":
+            if "cook" in players and players.count("cook") > 1:
+                players[players.index("cook")] = "steve cook"
+                players[players.index("cook")] = "lewis cook"
+        # In southampton-vs-man-utd_460089.json, armstrong is included twice in
+        # the lineup, so we need to replace the first duplicate with stuart
+        # armstrong and the second with adam armstrong.
+        elif file == "southampton-vs-man-utd_460089.json":
+            if "armstrong" in players and players.count("armstrong") > 1:
+                players[players.index("armstrong")] = "stuart armstrong"
+                players[players.index("armstrong")] = "adam armstrong"
+        # In ipswich-vs-bournemouth_560006.json, clarke is included twice in
+        # the lineup, so we need to replace the first duplicate with harry
+        # clarke and the second with jack clarke.
+        elif file == "ipswich-vs-bournemouth_560006.json":
+            if "clarke" in players and players.count("clarke") > 1:
+                players[players.index("clarke")] = "harry clarke"
+                players[players.index("clarke")] = "jack clarke"
+
+        return players
 
     for folder in os.listdir(SM_PREVIEWS_PATH):
         print(f"\nProcessing season: {folder}")
@@ -773,13 +831,17 @@ def extract_predicted_lineups():
 
                 # Extract the possible lineups
                 article_text = data["article_text"]
+                text_without_lineups = ""
                 paragraphs = article_text.split("\n\n")
                 both_lineups = []
 
                 for paragraph in paragraphs:
                     if lineup_phrase in paragraph:
                         lineup = paragraph.split(lineup_phrase)[1].strip()
+                        lineup = unidecode(lineup)  # Remove accents
                         both_lineups.append(process_lineup(lineup, file))
+                    else:
+                        text_without_lineups += paragraph + "\n\n"
 
                 # fmt: off
                 # Print a warning if lineups were not found for both teams
@@ -793,18 +855,136 @@ def extract_predicted_lineups():
                         f"Warning: Possible lineups not found correctly in {file} on date {data['match_date']}."
                     )
 
+                doc = nlp(text_without_lineups)
+                names = [ent.text for ent in doc.ents if ent.label_ == "PERSON"]
+                unique_names = set()
+                for name in names:
+                    # Remove "'s" and ':' from the end of the names
+                    name = name[:-2] if name.endswith("'s") else name
+                    name = name[:-1] if name.endswith(":") else name
+                    # Remove any leading or trailing whitespace, convert to
+                    # lowercase and remove accents and dashes for comparison
+                    name = unidecode(name.strip().lower()).replace("-", " ")
+                    name = " ".join(name.split())
+                    if name not in unique_names:
+                        unique_names.add(name)
+
+                # Split all names with commas into individual names
+                for name in list(unique_names):
+                    if "," in name:
+                        unique_names.remove(name)
+                        split_names = [n.strip() for n in name.split(",")]
+                        unique_names.update(split_names)
+
+                # If any name is part of another name, remove the shorter name 
+                # from the set
+                for name in list(unique_names):
+                    for other_name in list(unique_names):
+                        if name != other_name and name in other_name:
+                            unique_names.remove(name)
+                            break
+
                 new_object = {
                     "date": data["match_date"],
                     "home_team": data["home_team"],
                     "away_team": data["away_team"],
                     "home_lineup": both_lineups[0],
                     "away_lineup": both_lineups[1],
+                    "names_mentioned": list(unique_names),
                 }
                 json_data.append(new_object)
 
     # Save to JSON file
     with open(output_file, "w", encoding="utf-8") as f:
         json.dump(json_data, f, indent=4, ensure_ascii=False)
+
+
+def standardize_predicted_lineups(
+    start_date="2018-08-01", end_date="2026-08-01"
+):
+    """
+    Standardizes the player names in the predicted lineups using the
+    SPORTS_MOLE_TO_SOFIFA dictionary and saves the standardized lineups to a new
+    JSON file.
+    """
+    predicted_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
+    output_file = SPORTS_MOLE_PATH + "standardized_predicted_lineups.json"
+
+    with open(predicted_file, "r", encoding="utf-8") as f:
+        predicted_data = json.load(f)
+
+    standardized_data = []
+
+    for i, match in enumerate(predicted_data):
+        if i % 100 == 0:
+            print(f"Matches processed: {i}/{len(predicted_data)}")
+
+        match_date = match["date"]
+        if match_date > end_date or match_date < start_date:
+            continue
+        home_team = match["home_team"]
+        away_team = match["away_team"]
+        home_lineup = match["home_lineup"]
+        away_lineup = match["away_lineup"]
+        names_mentioned = match["names_mentioned"]
+
+        # Standardize the predicted lineup names for both teams
+        confirmed_home_players = []
+        possible_home_lineup = map_lineup_to_sofifa(
+            home_lineup,
+            home_team,
+            match_date,
+            names_mentioned,
+        )
+        for player, matches in possible_home_lineup.items():
+            if len(matches) == 0:
+                # Keep the original name if no match found
+                confirmed_home_players.append(player)
+            elif len(matches) == 1:
+                # Append the official SoFIFA player name
+                confirmed_home_players.append(matches[0])
+
+        # Print a warning if there not exactly 11 confirmed players for the
+        # home team
+        if len(confirmed_home_players) != 11:
+            print(
+                f"Warning: {len(confirmed_home_players)} confirmed players for home team {home_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {possible_home_lineup}."
+            )
+
+        confirmed_away_players = []
+        possible_away_lineup = map_lineup_to_sofifa(
+            away_lineup,
+            away_team,
+            match_date,
+            names_mentioned,
+        )
+        for player, matches in possible_away_lineup.items():
+            if len(matches) == 0:
+                # Keep the original name if no match found
+                confirmed_away_players.append(player)
+            elif len(matches) == 1:
+                # Append the official SoFIFA player name
+                confirmed_away_players.append(matches[0])
+
+        # Print a warning if there not exactly 11 confirmed players for the
+        # away team
+        if len(confirmed_away_players) != 11:
+            print(
+                f"Warning: {len(confirmed_away_players)} confirmed players for away team {away_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {possible_away_lineup}."
+            )
+
+        standardized_data.append(
+            {
+                "date": match_date,
+                "home_team": home_team,
+                "away_team": away_team,
+                "home_lineup": confirmed_home_players,
+                "away_lineup": confirmed_away_players,
+            }
+        )
+
+    with open(output_file, "w", encoding="utf-8") as f:
+        json.dump(standardized_data, f, indent=4, ensure_ascii=False)
 
 
 def calculate_player_rotations(n=5):
@@ -819,92 +999,91 @@ def calculate_player_rotations(n=5):
     and away_unique_5.
     """
     output_file = FBREF_PATH + "player_rotations.csv"
-    real_df = pd.read_csv(FBREF_PATH + "lineups.csv")
-    predicted_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
+    off_df = pd.read_csv(FBREF_PATH + "lineups.csv")
+    predicted_file = SPORTS_MOLE_PATH + "standardized_predicted_lineups.json"
 
+    off_df["date"] = pd.to_datetime(off_df["date"])
+    # Filter official lineups to starters only
+    starters_df = off_df[off_df["is_starter"] == True].copy()
     # Remove accented characters from player names
-    real_df["player"] = real_df["player"].str.lower().apply(unidecode)
-    # Get the unique players for each team
-    players_per_team = real_df.groupby("team")["player"].apply(set).to_dict()
-    for team, players in players_per_team.items():
-        unique_parts = set()
-        for player in players:
-            player = player.strip().lower()
-            # Split on both spaces and hyphens to get the parts of the player's
-            # name
-            parts = re.split(r"[\s-]+", player)
-            # Make every combination of the parts of the player's name and add
-            # them to the set of unique parts
-            for i in range(len(parts)):
-                for j in range(i + 1, len(parts) + 1):
-                    unique_parts.add(" ".join(parts[i:j]))
-                    unique_parts.add("-".join(parts[i:j]))
+    starters_df["player"] = starters_df["player"].str.lower().apply(unidecode)
 
-        players_per_team[team].update(unique_parts)
+    # Group by match and team to get a set of 11 starting players per team per
+    # match
+    team_matches_df = (
+        starters_df.groupby(["team", "date"])["player"]
+        .apply(set)
+        .reset_index()
+        .sort_values(["team", "date"])
+    )
 
+    # Build a fast lookup dictionary:
+    # history[team] = [(date, set_of_players), ...]
+    team_history = {}
+    for team, group in team_matches_df.groupby("team"):
+        team_history[team] = list(zip(group["date"], group["player"]))
+
+    # Helper function to compute features for a single team on a given match
+    # date
+    def get_team_rotation(team, match_date, pred_lineup):
+        # Filter official matches strictly BEFORE the current match date
+        past_matches = [
+            (d, lineup)
+            for d, lineup in team_history.get(team, [])
+            if d < match_date
+        ]
+
+        if not past_matches:
+            return None, None  # No prior match history available
+
+        # --- Feature 1: Changes compared to previous match (t vs t-1) ---
+        pred_set = set(pred_lineup)
+        last_official_lineup = past_matches[-1][1]
+        # If there is no match, the player is considered a change from the
+        # previous lineup
+        changes_prev_1 = len(pred_set - last_official_lineup)
+
+        # --- Feature 2: Cumulative changes over the last 5 matches ---
+        # Look at up to the last 5 official lineups
+        recent_5_official = [lineup for _, lineup in past_matches[-5:]]
+
+        # Create a timeline of lineups ending with the current predicted one:
+        # [t-5, t-4, t-3, t-2, t-1, current_pred]
+        timeline = recent_5_official + [pred_set]
+
+        cumulative_changes_5 = 0
+        for i in range(1, len(timeline)):
+            # Count changes between match i and match i-1
+            cumulative_changes_5 += len(timeline[i] - timeline[i - 1])
+
+        return changes_prev_1, cumulative_changes_5
+
+    # Process predicted lineups JSON
     with open(predicted_file, "r", encoding="utf-8") as f:
-        predicted_data = json.load(f)
+        predictions = json.load(f)
 
-    missing_unique_players = set()
-    missing_full_names = set()
-    for i, match in enumerate(predicted_data):
-        # Skip matches that are after 2026-08-01
-        if match["date"] > "2026-08-01":
-            continue
+    results = []
+    for match in predictions:
+        m_date = pd.to_datetime(match["date"])
+        h_team = match["home_team"]
+        a_team = match["away_team"]
 
-        # Get the unique parts for the home team
-        home_unique_parts = players_per_team.get(match["home_team"], set())
-        # Get the unique parts for the away team
-        away_unique_parts = players_per_team.get(match["away_team"], set())
+        h_c1, h_c5 = get_team_rotation(h_team, m_date, match["home_lineup"])
+        a_c1, a_c5 = get_team_rotation(a_team, m_date, match["away_lineup"])
 
-        for player in match["home_lineup"]:
-            player = player.strip().lower()
-            # Check if the player's name is in the SPORTS_MOLE_TO_FBREF
-            # dictionary
-            if player in SPORTS_MOLE_TO_FBREF and SPORTS_MOLE_TO_FBREF[player]:
-                # Check if the dict value is a tuple (for cases where we also
-                # have to check the team name)
-                if isinstance(SPORTS_MOLE_TO_FBREF[player], tuple):
-                    if SPORTS_MOLE_TO_FBREF[player][1] == match["home_team"]:
-                        player = SPORTS_MOLE_TO_FBREF[player][0]
-                else:
-                    player = SPORTS_MOLE_TO_FBREF[player]
-                player = unidecode(player).lower()
-            surname = player.split(" ")[-1]
-            if player not in home_unique_parts:
-                if surname not in home_unique_parts:
-                    missing_unique_players.add((player, match["home_team"]))
-                else:
-                    missing_full_names.add((player, match["home_team"]))
+        results.append(
+            {
+                "date": match["date"],
+                "home_team": h_team,
+                "away_team": a_team,
+                "home_changes_1": h_c1,
+                "home_changes_5_cum": h_c5,
+                "away_changes_1": a_c1,
+                "away_changes_5_cum": a_c5,
+            }
+        )
 
-        for player in match["away_lineup"]:
-            player = player.strip().lower()
-            # Check if the player's name is in the SPORTS_MOLE_TO_FBREF
-            # dictionary
-            if player in SPORTS_MOLE_TO_FBREF and SPORTS_MOLE_TO_FBREF[player]:
-                # Check if the dict value is a tuple (for cases where we also
-                # have to check the team name)
-                if isinstance(SPORTS_MOLE_TO_FBREF[player], tuple):
-                    if SPORTS_MOLE_TO_FBREF[player][1] == match["away_team"]:
-                        player = unidecode(
-                            SPORTS_MOLE_TO_FBREF[player][0]
-                        ).lower()
-                else:
-                    player = unidecode(SPORTS_MOLE_TO_FBREF[player]).lower()
-            surname = player.split(" ")[-1]
-            if player not in away_unique_parts:
-                if surname not in away_unique_parts:
-                    missing_unique_players.add((player, match["away_team"]))
-                else:
-                    missing_full_names.add((player, match["away_team"]))
-
-    print(f"Missing unique players: {len(missing_unique_players)}")
-    for player in sorted(missing_unique_players):
-        print(f"{player[0]} | {player[1]}")
-
-    print(f"Missing full names: {len(missing_full_names)}")
-    for player in sorted(missing_full_names):
-        print(f"{player[0]} | {player[1]}")
+    return pd.DataFrame(results)
 
 
 def form_textual_dataset(output_file, seasons):
@@ -961,7 +1140,8 @@ def form_textual_dataset(output_file, seasons):
 # calculate_recent_performance(window=5)
 # calculate_matches_since_manager_started()
 # extract_predicted_lineups()
-calculate_player_rotations(n=5)
+standardize_predicted_lineups()
+# calculate_player_rotations(n=5)
 
 # Form textual training data
 # training_output_file = "data/textual_training_data.jsonl"

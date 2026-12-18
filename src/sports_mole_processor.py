@@ -48,6 +48,12 @@ REMOVE_STARTING_FROM_PHRASES = [
     "Top tip",
     "Top betting tip",
 ]
+# These articles have players that don't have SoFIFA data, so we we have to skip # them as we cannot extract the player features for those players.
+SKIP_ARTICLES = [
+    "bournemouth-vs-norwich-prediction-team-news-lineups_375251.html",
+    "brentford-vs-man-utd-prediction-team-news-lineups_571794.html",
+    "chelsea-vs-man-utd-prediction-team-news-lineups_572589.html",
+]
 
 
 def swap_lineups_in_article_text(article_text, team_names):
@@ -110,6 +116,9 @@ def process_sports_mole_preview_articles(years=list(range(2018, 2027))):
         valid_matches = 0
 
         for html_file in html_files:
+            if html_file in SKIP_ARTICLES:
+                continue
+
             html_file_path = os.path.join(yearly_preview_folder, html_file)
             with open(html_file_path, "r", encoding="utf-8") as f:
                 html_content = f.read()
