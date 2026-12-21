@@ -15,6 +15,7 @@ import spacy
 
 from name_mapper import (
     map_lineup_to_sofifa,
+    map_nicknames_to_sofifa,
 )
 from premier_league import (
     TEAMS,
@@ -906,6 +907,9 @@ def standardize_predicted_lineups(
     Standardizes the player names in the predicted lineups using the
     SPORTS_MOLE_TO_SOFIFA dictionary and saves the standardized lineups to a new
     JSON file.
+    Parameters:
+    - start_date (str): The start date for filtering matches (inclusive).
+    - end_date (str): The end date for filtering matches (inclusive).
     """
     predicted_file = SPORTS_MOLE_PATH + "predicted_lineups.json"
     output_file = SPORTS_MOLE_PATH + "standardized_predicted_lineups.json"
@@ -929,48 +933,32 @@ def standardize_predicted_lineups(
         names_mentioned = match["names_mentioned"]
 
         # Standardize the predicted lineup names for both teams
-        confirmed_home_players = []
-        possible_home_lineup = map_lineup_to_sofifa(
+        confirmed_home_players = map_lineup_to_sofifa(
             home_lineup,
             home_team,
             match_date,
             names_mentioned,
         )
-        for player, matches in possible_home_lineup.items():
-            if len(matches) == 0:
-                # Keep the original name if no match found
-                confirmed_home_players.append(player)
-            elif len(matches) == 1:
-                # Append the official SoFIFA player name
-                confirmed_home_players.append(matches[0])
 
-        # Print a warning if there not exactly 11 confirmed players for the
+        # Print a warning if there are not exactly 11 confirmed players for the
         # home team
         if len(confirmed_home_players) != 11:
             print(
-                f"Warning: {len(confirmed_home_players)} confirmed players for home team {home_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {possible_home_lineup}."
+                f"Warning: {len(confirmed_home_players)} confirmed players for home team {home_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {confirmed_home_players}."
             )
 
-        confirmed_away_players = []
-        possible_away_lineup = map_lineup_to_sofifa(
+        confirmed_away_players = map_lineup_to_sofifa(
             away_lineup,
             away_team,
             match_date,
             names_mentioned,
         )
-        for player, matches in possible_away_lineup.items():
-            if len(matches) == 0:
-                # Keep the original name if no match found
-                confirmed_away_players.append(player)
-            elif len(matches) == 1:
-                # Append the official SoFIFA player name
-                confirmed_away_players.append(matches[0])
 
-        # Print a warning if there not exactly 11 confirmed players for the
+        # Print a warning if there are not exactly 11 confirmed players for the
         # away team
         if len(confirmed_away_players) != 11:
             print(
-                f"Warning: {len(confirmed_away_players)} confirmed players for away team {away_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {possible_away_lineup}."
+                f"Warning: {len(confirmed_away_players)} confirmed players for away team {away_team} on match {home_team} vs {away_team} on date {match_date}. Lineup: {confirmed_away_players}."
             )
 
         standardized_data.append(
@@ -999,14 +987,24 @@ def calculate_player_rotations(n=5):
     and away_unique_5.
     """
     output_file = FBREF_PATH + "player_rotations.csv"
-    off_df = pd.read_csv(FBREF_PATH + "lineups.csv")
+    fbref_df = pd.read_csv(FBREF_PATH + "lineups.csv")
     predicted_file = SPORTS_MOLE_PATH + "standardized_predicted_lineups.json"
 
-    off_df["date"] = pd.to_datetime(off_df["date"])
+    fbref_df["date"] = pd.to_datetime(fbref_df["date"])
     # Filter official lineups to starters only
-    starters_df = off_df[off_df["is_starter"] == True].copy()
-    # Remove accented characters from player names
-    starters_df["player"] = starters_df["player"].str.lower().apply(unidecode)
+    starters_df = fbref_df[fbref_df["is_starter"] == True].copy()
+
+    # Map the nicknames or shortened names to the official SoFIFA player names
+    mapping = map_nicknames_to_sofifa(
+        starters_df, start_date="2018-08-01", end_date="2026-07-31"
+    )
+
+    # Apply the mapping to the 'player' column in starters_df based on
+    # (player, team) pairs.
+    starters_df["player"] = starters_df.apply(
+        lambda row: mapping.get((row["player"], row["team"]), row["player"]),
+        axis=1,
+    )
 
     # Group by match and team to get a set of 11 starting players per team per
     # match
@@ -1034,7 +1032,7 @@ def calculate_player_rotations(n=5):
         ]
 
         if not past_matches:
-            return None, None  # No prior match history available
+            return None, None, None  # No prior match history available
 
         # --- Feature 1: Changes compared to previous match (t vs t-1) ---
         pred_set = set(pred_lineup)
@@ -1056,7 +1054,12 @@ def calculate_player_rotations(n=5):
             # Count changes between match i and match i-1
             cumulative_changes_5 += len(timeline[i] - timeline[i - 1])
 
-        return changes_prev_1, cumulative_changes_5
+        # --- Feature 3: Unique players used in the last 5 matches ---
+        unique_players_5 = set()
+        for lineup in recent_5_official:
+            unique_players_5.update(lineup)
+
+        return (changes_prev_1, cumulative_changes_5, len(unique_players_5))
 
     # Process predicted lineups JSON
     with open(predicted_file, "r", encoding="utf-8") as f:
@@ -1068,8 +1071,12 @@ def calculate_player_rotations(n=5):
         h_team = match["home_team"]
         a_team = match["away_team"]
 
-        h_c1, h_c5 = get_team_rotation(h_team, m_date, match["home_lineup"])
-        a_c1, a_c5 = get_team_rotation(a_team, m_date, match["away_lineup"])
+        h_c1, h_c5, h_u5 = get_team_rotation(
+            h_team, m_date, match["home_lineup"]
+        )
+        a_c1, a_c5, a_u5 = get_team_rotation(
+            a_team, m_date, match["away_lineup"]
+        )
 
         results.append(
             {
@@ -1078,12 +1085,16 @@ def calculate_player_rotations(n=5):
                 "away_team": a_team,
                 "home_changes_1": h_c1,
                 "home_changes_5_cum": h_c5,
+                "home_unique_players_5": h_u5,
                 "away_changes_1": a_c1,
                 "away_changes_5_cum": a_c5,
+                "away_unique_players_5": a_u5,
             }
         )
 
-    return pd.DataFrame(results)
+    df = pd.DataFrame(results)
+    # Write the results to CSV
+    df.to_csv(output_file, index=False)
 
 
 def form_textual_dataset(output_file, seasons):
@@ -1140,8 +1151,8 @@ def form_textual_dataset(output_file, seasons):
 # calculate_recent_performance(window=5)
 # calculate_matches_since_manager_started()
 # extract_predicted_lineups()
-standardize_predicted_lineups()
-# calculate_player_rotations(n=5)
+# standardize_predicted_lineups()
+calculate_player_rotations(n=5)
 
 # Form textual training data
 # training_output_file = "data/textual_training_data.jsonl"

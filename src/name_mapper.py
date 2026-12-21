@@ -144,11 +144,12 @@ def find_sofifa_name_matches(player, team):
 
 def map_nicknames_to_sofifa(df, start_date=None, end_date=None):
     """
-    Maps the player names that FBref and WhoScored uses to the names SoFIFA
-    uses.
-    Returns a dictionary where the keys are the FBref or WhoScored player names
-    and the values are the SoFIFA player names. Also prints to the console the
-    players that have multiple matches or no matches in the SoFIFA data.
+    Maps the player names from 'df' to the names SoFIFA uses. Works if there
+    aren't two different players with the same name on the same team.
+    Returns a dictionary where the keys are the player names from 'df'
+    and the values are the SoFIFA player names that match the original names.
+    Also prints to the console the players that have multiple matches or no
+    matches in the SoFIFA data.
     Parameters:
     df (pd.DataFrame): The DataFrame containing the player names, team names
     and dates.
@@ -174,7 +175,7 @@ def map_nicknames_to_sofifa(df, start_date=None, end_date=None):
         date = pd.to_datetime(row.date)
 
         if player in SOFIFA_MISSING_PLAYERS:
-            original_to_sofifa[(original_player, team)] = set()
+            original_to_sofifa[(original_player, team)] = {player}
             continue
 
         if player in NICKNAME_TO_SOFIFA and NICKNAME_TO_SOFIFA[player]:
@@ -194,16 +195,22 @@ def map_nicknames_to_sofifa(df, start_date=None, end_date=None):
                     if not first_date <= date <= last_date:
                         valid_players.remove(player_name)
 
-        original_to_sofifa[(original_player, team)] = valid_players
+        if (original_player, team) not in original_to_sofifa:
+            original_to_sofifa[(original_player, team)] = valid_players
+        else:
+            original_to_sofifa[(original_player, team)].intersection_update(
+                valid_players
+            )
 
-        if len(valid_players) == 0:
+        updated_matches = original_to_sofifa[(original_player, team)]
+        if len(updated_matches) == 0:
             print(
                 f"Warning: No match found for player '{original_player}' in team '{team}' on date {date}."
             )
         # If the name matches only one player in the SoFIFA list of
         # players, we can confirm a match with that player.
-        elif len(valid_players) == 1:
-            confirmed_matches[team].add(next(iter(valid_players)))
+        elif len(updated_matches) == 1:
+            confirmed_matches[team].add(next(iter(updated_matches)))
 
     for (player, team), matches in original_to_sofifa.items():
         # The name should match only one player in the SoFIFA list of
@@ -211,10 +218,11 @@ def map_nicknames_to_sofifa(df, start_date=None, end_date=None):
         # player it is, unless the other names are already reserved for
         # other players
         if len(matches) > 1:
+            possible_matches = matches.copy()
             matches = matches - confirmed_matches[team]
             if len(matches) == 0:
                 print(
-                    f"Warning: No match found for player '{player}' in team '{team}' after dropping confirmed matches."
+                    f"Warning: No match found for player '{player}' in team '{team}' after dropping confirmed matches. Possible matches were: {possible_matches}."
                 )
             elif len(matches) == 1:
                 confirmed_matches[team].add(next(iter(matches)))
@@ -223,9 +231,18 @@ def map_nicknames_to_sofifa(df, start_date=None, end_date=None):
                     f"Warning: Multiple matches found for player '{player}' in team '{team}': {matches}."
                 )
 
-        original_to_sofifa[(player, team)] = list(matches)
+            original_to_sofifa[(player, team)] = matches
 
-    return original_to_sofifa
+    # print the players that have no matches or multiple matches to the console
+    final_mapping = original_to_sofifa.copy()
+    for (player, team), matches in original_to_sofifa.items():
+        if len(matches) != 1 and player not in SOFIFA_MISSING_PLAYERS:
+            print(f"{player} ({team}): {matches}")
+            final_mapping.pop((player, team))
+        else:
+            final_mapping[(player, team)] = next(iter(matches))
+
+    return final_mapping
 
 
 def get_unavailable_players():
@@ -295,7 +312,7 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
         original_player = player
 
         if player in SOFIFA_MISSING_PLAYERS:
-            possible_matches[original_player] = set()
+            possible_matches[original_player] = {player}
             continue
 
         # Check if the player has been mapped manually
@@ -361,13 +378,9 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
 
         possible_matches[original_player] = valid_players
 
-        if len(valid_players) == 0:
-            print(
-                f"Warning: No match found for player '{original_player}' in team '{team}' on date {match_date}."
-            )
         # If the name matches only one player in the SoFIFA list of
         # players, we can confirm a match with that player.
-        elif len(valid_players) == 1:
+        if len(valid_players) == 1:
             confirmed_matches.add(next(iter(valid_players)))
 
     # Players that have multiple matches will be saved here
@@ -380,16 +393,12 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
         # other players
         if len(valid_players) > 1:
             valid_players = valid_players - confirmed_matches
-            if len(valid_players) == 0:
-                print(
-                    f"Warning: No match found for player '{player}' in team '{team}' on date {match_date} after dropping confirmed matches."
-                )
-            elif len(valid_players) == 1:
+            if len(valid_players) == 1:
                 confirmed_matches.add(next(iter(valid_players)))
-            else:
+            elif len(valid_players) > 1:
                 multiple_matches.add(player)
 
-        possible_matches[player] = list(valid_players)
+            possible_matches[player] = valid_players
 
     # If we still have multiple matches for some players, we check all the
     # names mentioned in the article. If the player gets matched to only of the
@@ -413,7 +422,8 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
                 valid_players = name_matches.intersection(
                     set(possible_matches[og_name])
                 )
-                possible_matches[og_name] = list(valid_players)
+
+                possible_matches[og_name] = valid_players
 
                 if len(valid_players) == 1:
                     multiple_copy.remove(og_name)
@@ -424,13 +434,18 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
         if (og_name, team) in FINAL_SPORTS_MOLE_MAPPING:
             value = FINAL_SPORTS_MOLE_MAPPING[(og_name, team)]
             player = unidecode(value).lower()
-            possible_matches[og_name] = [player]
-        else:
-            print(
-                f"Warning: Multiple matches found for player '{og_name}' in team '{team}' on date {match_date} after using final mapping."
-            )
+            possible_matches[og_name] = {player}
 
-    return possible_matches
+    standardized_lineup = []
+    for player, valid_players in possible_matches.items():
+        if len(valid_players) != 1 and player not in SOFIFA_MISSING_PLAYERS:
+            # Print the players that have no matches or multiple matches
+            print("\nSports Mole players with no matches or multiple matches:")
+            print(f"{player}: {valid_players}")
+        else:
+            standardized_lineup.append(next(iter(valid_players)))
+
+    return standardized_lineup
 
 
 # fbref_df = pd.read_csv(FBREF_PATH + "lineups.csv")
@@ -448,7 +463,19 @@ def map_lineup_to_sofifa(lineup, team, match_date, names_mentioned):
 # )
 # # Print the first 10 mappings to the console
 # print("FBref to SoFIFA mapping (first 10):")
-# for i, (fbref_name, sofifa_names) in enumerate(
+# for i, (fbref_name, sofifa_name) in enumerate(
 #     list(fbref_mapping.items())[:10]
 # ):
-#     print(f"{fbref_name}: {sofifa_names}")
+#     print(f"{fbref_name}: {sofifa_name}")
+
+# whoscored_df = pd.read_csv(WHOSCORED_PATH + "injuries_and_suspensions.csv")
+
+# whoscored_mapping = map_nicknames_to_sofifa(
+#     whoscored_df, start_date="2018-08-01", end_date="2026-07-31"
+# )
+# # Print the first 10 mappings to the console
+# print("Whoscored to SoFIFA mapping (first 10):")
+# for i, (whoscored_name, sofifa_name) in enumerate(
+#     list(whoscored_mapping.items())[:10]
+# ):
+#     print(f"{whoscored_name}: {sofifa_name}")
